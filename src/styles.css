@@ -150,6 +150,49 @@ html, body {
 }
 .filelist .remove:hover { color: var(--danger); }
 
+/* ---------- song preview ---------- */
+.filelist li.active { flex-wrap: wrap; row-gap: 7px; }
+.filelist .play {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: -3px 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border-color: var(--hairline);
+  border-radius: 50%;
+  color: var(--muted);
+}
+.filelist .play svg { width: 10px; height: 10px; }
+.filelist .play:hover { color: var(--ink); border-color: var(--muted); }
+.filelist .play.playing { color: var(--bg); background: var(--beat); border-color: var(--beat); }
+.filelist .playtime { color: var(--ink); }
+/* Tall hit area, thin visible track. */
+.filelist .scrub {
+  flex-basis: 100%;
+  height: 12px;
+  margin: -3px 0 -4px;
+  position: relative;
+  cursor: pointer;
+  touch-action: none;
+  border-radius: 2px;
+}
+.filelist .scrub::before,
+.filelist .scrub-fill {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 4px;
+  height: 4px;
+  border-radius: 2px;
+}
+.filelist .scrub::before { right: 0; background: var(--hairline); }
+.filelist .scrub-fill { width: 0; background: var(--beat); pointer-events: none; }
+.filelist .scrub:hover::before { background: #3a4350; }
+.filelist .scrub:focus-visible { outline: 2px solid var(--beat); outline-offset: 2px; }
+
 /* ---------- controls ---------- */
 .controls {
   margin-top: auto;

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 
 // ------------------------------------------------------------------ state
@@ -93,19 +93,156 @@ function renderAudioList() {
     ul.innerHTML = `<li class="empty">Add the song stems or full tracks. Beats are detected on drop.</li>`;
     return;
   }
+  // Re-rendering replaces the rows, so keep keyboard focus on the same control.
+  const focused = ul.contains(document.activeElement) ? document.activeElement : null;
+  const refocus = focused?.matches("button.play")
+    ? `button.play[data-index="${focused.dataset.index}"]`
+    : focused?.matches(".scrub")
+    ? ".scrub"
+    : null;
   ul.innerHTML = state.audio
     .map((a, i) => {
-      const right = a.working
+      const active = a === playing;
+      const right = active
+        ? `<span class="tc playtime">${fmtTime(player.currentTime)} / ${fmtTime(playerDuration())}</span>`
+        : a.working
         ? a.started
           ? `<span class="tc working">detecting…</span>`
           : `<span class="tc">queued</span>`
         : a.error
         ? `<span class="tc" style="color:var(--danger)">error</span>`
         : `<span class="tc">${a.beats.length} beats · ${fmtTime(a.duration)}</span>`;
-      return `<li${a.working ? ` class="pending"` : ""}><span class="name">${esc(a.name)}</span>${right}${removeButton("audio", i, a.name)}</li>`;
+      const cls = [a.working && "pending", active && "active"].filter(Boolean).join(" ");
+      return `<li${cls ? ` class="${cls}"` : ""}>${playButton(i, a.name, active && !player.paused)}<span class="name">${esc(a.name)}</span>${right}${removeButton("audio", i, a.name)}${active ? scrubBar(a.name) : ""}</li>`;
     })
     .join("");
+  if (playing) updateProgress();
+  if (refocus) ul.querySelector(refocus)?.focus();
 }
+
+// ------------------------------------------------------------------ preview player
+// One shared <audio>: playing a song stops whichever one was playing. Files
+// load through Tauri's asset protocol, which only serves files picked in the
+// open dialog.
+const player = new Audio();
+let playing = null; // the state.audio entry loaded in the player, playing or paused
+let progressFrame = 0;
+
+const ICON_PLAY = `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.8v8.4L10 6z" fill="currentColor"/></svg>`;
+const ICON_PAUSE = `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 1.5h2.6v9H2.5zM6.9 1.5h2.6v9H6.9z" fill="currentColor"/></svg>`;
+const playButton = (index, name, isPlaying) =>
+  `<button class="play${isPlaying ? " playing" : ""}" type="button" data-index="${index}" aria-label="${isPlaying ? "Pause" : "Play"} ${esc(name)}" title="${isPlaying ? "Pause" : "Play"}">${isPlaying ? ICON_PAUSE : ICON_PLAY}</button>`;
+const scrubBar = (name) =>
+  `<div class="scrub" role="slider" tabindex="0" aria-label="Position in ${esc(name)}" aria-valuemin="0"><div class="scrub-fill"></div></div>`;
+
+// The element's duration is NaN until metadata loads; beat detection's is a fallback.
+const playerDuration = () => (Number.isFinite(player.duration) ? player.duration : playing?.duration ?? null);
+
+function togglePlay(entry) {
+  if (playing !== entry) {
+    playing = entry;
+    player.src = convertFileSrc(entry.path);
+  }
+  if (player.paused) {
+    player.play().catch((e) => {
+      if (e.name === "AbortError") return; // another song took over before this one started
+      setStatus(`Couldn't play ${entry.name}.`, true);
+      stopPlayer();
+    });
+  } else {
+    player.pause();
+  }
+  renderAudioList();
+}
+
+function stopPlayer() {
+  player.pause();
+  player.removeAttribute("src");
+  player.load();
+  playing = null;
+  renderAudioList();
+}
+
+// Moves the playing row's bar and time without re-rendering the list.
+function updateProgress() {
+  const row = document.querySelector("#audioList li.active");
+  if (!row) return;
+  const dur = playerDuration();
+  const t = player.currentTime;
+  row.querySelector(".scrub-fill").style.width = dur ? `${Math.min(100, (t / dur) * 100)}%` : "0";
+  row.querySelector(".playtime").textContent = `${fmtTime(t)} / ${fmtTime(dur)}`;
+  const bar = row.querySelector(".scrub");
+  bar.setAttribute("aria-valuemax", String(Math.round(dur || 0)));
+  bar.setAttribute("aria-valuenow", String(Math.round(t)));
+  bar.setAttribute("aria-valuetext", `${fmtTime(t)} of ${fmtTime(dur)}`);
+}
+
+function progressLoop() {
+  updateProgress();
+  progressFrame = player.paused ? 0 : requestAnimationFrame(progressLoop);
+}
+
+player.addEventListener("play", () => {
+  renderAudioList();
+  if (!progressFrame) progressFrame = requestAnimationFrame(progressLoop);
+});
+player.addEventListener("pause", () => renderAudioList());
+player.addEventListener("loadedmetadata", updateProgress);
+player.addEventListener("seeked", updateProgress);
+player.addEventListener("ended", () => {
+  player.currentTime = 0;
+  renderAudioList();
+});
+player.addEventListener("error", () => {
+  if (!playing) return; // stopPlayer() clearing the source
+  setStatus(`Couldn't play ${playing.name}.`, true);
+  stopPlayer();
+});
+
+function seekTo(e, bar) {
+  const dur = playerDuration();
+  if (!dur) return;
+  const rect = bar.getBoundingClientRect();
+  const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+  player.currentTime = frac * dur;
+  updateProgress();
+}
+
+$("audioList").addEventListener("click", (e) => {
+  const btn = e.target.closest("button.play");
+  if (!btn) return;
+  const entry = state.audio[Number(btn.dataset.index)];
+  if (entry) togglePlay(entry);
+});
+
+// Click the bar to jump; hold and drag to scrub.
+$("audioList").addEventListener("pointerdown", (e) => {
+  const bar = e.target.closest(".scrub");
+  if (!bar || e.button !== 0) return;
+  bar.setPointerCapture(e.pointerId);
+  seekTo(e, bar);
+  const move = (ev) => seekTo(ev, bar);
+  const up = () => {
+    bar.removeEventListener("pointermove", move);
+    bar.removeEventListener("pointerup", up);
+    bar.removeEventListener("lostpointercapture", up);
+  };
+  bar.addEventListener("pointermove", move);
+  bar.addEventListener("pointerup", up);
+  bar.addEventListener("lostpointercapture", up);
+});
+
+$("audioList").addEventListener("keydown", (e) => {
+  if (!e.target.classList.contains("scrub")) return;
+  const dur = playerDuration();
+  const step = { ArrowLeft: -5, ArrowRight: 5, PageDown: -30, PageUp: 30 }[e.key];
+  if (e.key === "Home") player.currentTime = 0;
+  else if (e.key === "End" && dur) player.currentTime = Math.max(0, dur - 0.1);
+  else if (step) player.currentTime = Math.min(dur || Infinity, Math.max(0, player.currentTime + step));
+  else return;
+  e.preventDefault();
+  updateProgress();
+});
 
 // ------------------------------------------------------------------ clips
 $("addClips").addEventListener("click", async () => {
@@ -203,6 +340,7 @@ for (const id of ["audioList", "clipList"]) {
 // Taking files out of a bin invalidates the last cut; repaint everything that
 // reads the bins.
 function refreshAfterRemoval() {
+  if (playing && !state.audio.includes(playing)) stopPlayer();
   state.timeline = null;
   $("export").disabled = true;
   renderAudioList();
