@@ -244,6 +244,99 @@ $("audioList").addEventListener("keydown", (e) => {
   updateProgress();
 });
 
+// ------------------------------------------------------------------ reorder songs
+// Songs play in list order. Drag a row up or down (anywhere but its buttons and
+// progress bar), or focus its play button and press Alt+Up / Alt+Down.
+const DRAG_THRESHOLD = 4; // px of movement before a press becomes a drag
+let drag = null;
+
+$("audioList").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || e.target.closest("button, .scrub")) return;
+  const li = e.target.closest("li");
+  if (!li || li.classList.contains("empty")) return;
+  const ul = $("audioList");
+  const rows = [...ul.children];
+  const rects = rows.map((r) => r.getBoundingClientRect());
+  const from = rows.indexOf(li);
+  drag = {
+    li, rows, rects, from, to: from, startY: e.clientY, pointerId: e.pointerId, moved: false,
+    step: rects[from].height + parseFloat(getComputedStyle(ul).rowGap || 0),
+  };
+});
+
+window.addEventListener("pointermove", (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  // A re-render (beat detection finishing, play/pause) replaced the rows.
+  if (!drag.li.isConnected) return endDrag(false);
+  const { li, rows, rects, from, step } = drag;
+  let dy = e.clientY - drag.startY;
+  if (!drag.moved) {
+    if (Math.abs(dy) < DRAG_THRESHOLD) return;
+    drag.moved = true;
+    $("audioList").classList.add("reordering");
+    li.classList.add("dragging");
+    // Keeps the drag if the pointer leaves the window; not essential.
+    try {
+      li.setPointerCapture(e.pointerId);
+    } catch {}
+  }
+  // Keep the row within the list.
+  dy = Math.min(rects.at(-1).bottom - rects[from].bottom, Math.max(rects[0].top - rects[from].top, dy));
+  // The dragged row swaps with a neighbor once its leading edge passes that
+  // neighbor's midpoint. Rows can differ in height (the playing one has a bar).
+  const top = rects[from].top + dy;
+  const bottom = rects[from].bottom + dy;
+  let to = 0;
+  rects.forEach((r, i) => {
+    const mid = r.top + r.height / 2;
+    if ((i < from && top >= mid) || (i > from && bottom > mid)) to++;
+  });
+  drag.to = to;
+  li.style.transform = `translateY(${dy}px)`;
+  rows.forEach((row, i) => {
+    if (i === from) return;
+    const shift = from < to && i > from && i <= to ? -step : to < from && i >= to && i < from ? step : 0;
+    row.style.transform = shift ? `translateY(${shift}px)` : "";
+  });
+});
+
+window.addEventListener("pointerup", (e) => {
+  if (drag && e.pointerId === drag.pointerId) endDrag(true);
+});
+window.addEventListener("pointercancel", (e) => {
+  if (drag && e.pointerId === drag.pointerId) endDrag(false);
+});
+
+function endDrag(commit) {
+  const { rows, from, to, moved } = drag;
+  drag = null;
+  $("audioList").classList.remove("reordering");
+  rows.forEach((row) => {
+    row.style.transform = "";
+    row.classList.remove("dragging");
+  });
+  if (commit && moved && to !== from) moveSong(from, to);
+}
+
+function moveSong(from, to) {
+  if (to < 0 || to >= state.audio.length || to === from) return;
+  const [song] = state.audio.splice(from, 1);
+  state.audio.splice(to, 0, song);
+  const hadCut = state.timeline !== null;
+  refreshAfterBinChange();
+  setStatus(`Moved ${song.name} to position ${to + 1}.${hadCut ? " Generate again to update the cut." : ""}`);
+}
+
+$("audioList").addEventListener("keydown", (e) => {
+  const btn = e.target.closest("button.play");
+  if (!btn || !e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+  e.preventDefault();
+  const from = Number(btn.dataset.index);
+  const to = from + (e.key === "ArrowUp" ? -1 : 1);
+  moveSong(from, to);
+  $("audioList").querySelector(`button.play[data-index="${Math.max(0, Math.min(to, state.audio.length - 1))}"]`)?.focus();
+});
+
 // ------------------------------------------------------------------ clips
 $("addClips").addEventListener("click", async () => {
   const picked = await open({
@@ -332,14 +425,14 @@ for (const id of ["audioList", "clipList"]) {
     const [removed] = list.splice(Number(btn.dataset.index), 1);
     if (!removed) return;
     const hadCut = state.timeline !== null;
-    refreshAfterRemoval();
+    refreshAfterBinChange();
     setStatus(`Removed ${removed.name}.${hadCut ? " Generate again to update the cut." : ""}`);
   });
 }
 
-// Taking files out of a bin invalidates the last cut; repaint everything that
-// reads the bins.
-function refreshAfterRemoval() {
+// Taking files out of a bin or reordering songs invalidates the last cut;
+// repaint everything that reads the bins.
+function refreshAfterBinChange() {
   if (playing && !state.audio.includes(playing)) stopPlayer();
   state.timeline = null;
   $("export").disabled = true;
@@ -408,7 +501,7 @@ async function clearBins({ audio = false, clips = false }) {
     audioEpoch++;
   }
   if (clips) state.clips = [];
-  refreshAfterRemoval();
+  refreshAfterBinChange();
   setStatus(`Cleared ${what}.`);
 }
 

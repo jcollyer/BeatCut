@@ -150,6 +150,23 @@ html, body {
 }
 .filelist .remove:hover { color: var(--danger); }
 
+/* ---------- song reordering ---------- */
+#audioList li:not(.empty) { cursor: grab; -webkit-user-select: none; user-select: none; }
+#audioList.reordering li { transition: transform 140ms ease; }
+#audioList.reordering,
+#audioList.reordering li { cursor: grabbing; }
+#audioList li.dragging {
+  position: relative;
+  z-index: 2;
+  transition: none;
+  background: var(--raised);
+  border-color: var(--muted);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+@media (prefers-reduced-motion: reduce) {
+  #audioList.reordering li { transition: none; }
+}
+
 /* ---------- song preview ---------- */
 .filelist li.active { flex-wrap: wrap; row-gap: 7px; }
 .filelist .play {
