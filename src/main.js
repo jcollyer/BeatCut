@@ -23,9 +23,10 @@ const esc = (s) =>
   String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 const fmtTime = (s) => {
   if (s == null) return "--:--";
-  const m = Math.floor(s / 60);
-  const sec = Math.floor(s % 60);
-  return `${m}:${sec.toString().padStart(2, "0")}`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = Math.floor(s % 60).toString().padStart(2, "0");
+  return h ? `${h}:${m.toString().padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 };
 const removeButton = (list, index, name) =>
   `<button class="remove" type="button" data-list="${list}" data-index="${index}" aria-label="Remove ${esc(name)}" title="Remove">×</button>`;
@@ -44,6 +45,7 @@ $("addAudio").addEventListener("click", async () => {
   });
   if (!picked) return;
   const paths = Array.isArray(picked) ? picked : [picked];
+  zoom.fit = true; // show everything as the new songs land
 
   // List the whole batch up front, grayed out, then detect one song at a time.
   const entries = paths.map((path) => ({
@@ -345,6 +347,7 @@ $("addClips").addEventListener("click", async () => {
   });
   if (!picked) return;
   const paths = Array.isArray(picked) ? picked : [picked];
+  fitTimeline();
 
   for (const path of paths) {
     const entry = { path, name: baseName(path), duration: null, probing: true };
@@ -435,6 +438,7 @@ for (const id of ["audioList", "clipList"]) {
 function refreshAfterBinChange() {
   if (playing && !state.audio.includes(playing)) stopPlayer();
   state.timeline = null;
+  zoom.fit = true;
   $("export").disabled = true;
   renderAudioList();
   renderClipList();
@@ -609,6 +613,7 @@ $("generate").addEventListener("click", async () => {
   try {
     const timeline = await invoke("generate_timeline", { songs, clips, settings });
     state.timeline = timeline;
+    zoom.fit = true;
     renderTimeline();
     renderClipList(); // mark the clips this cut leaves out
     $("export").disabled = false;
@@ -654,8 +659,10 @@ $("export").addEventListener("click", async () => {
 });
 
 // ------------------------------------------------------------------ render timeline
+// Positions are in seconds times var(--pps), so a zoom only changes --pps.
+const atPps = (secs) => `calc(var(--pps) * ${secs}px)`;
+
 function renderTimeline() {
-  const PX_PER_SEC = 26; // zoom; make this a control later
   const totalDur = state.audio.reduce((sum, a) => sum + (a.duration || 0), 0);
 
   // audio lane: one block per file, beat ticks overlaid. After a cut, in the
@@ -664,47 +671,173 @@ function renderTimeline() {
   const audioLane = $("audioLane");
   audioLane.innerHTML = "";
   let cursor = 0;
+  let beatCount = 0;
+  let beatSpan = 0;
   for (const { song: a, start } of laneSongs()) {
     if (!a.duration) continue;
     if (start !== undefined) cursor = start;
     const block = document.createElement("div");
     block.className = "audio-block";
-    block.style.left = `${cursor * PX_PER_SEC}px`;
-    block.style.width = `${a.duration * PX_PER_SEC}px`;
-    block.innerHTML = `<span class="cap">${a.name}</span>`;
+    block.style.left = atPps(cursor);
+    block.style.width = atPps(a.duration);
+    block.innerHTML = `<span class="cap">${esc(a.name)}</span>`;
     for (const b of a.beats) {
       const tick = document.createElement("div");
       tick.className = "beat-tick";
-      tick.style.left = `${b * PX_PER_SEC}px`;
+      tick.style.left = atPps(b);
       block.appendChild(tick);
     }
     audioLane.appendChild(block);
     cursor += a.duration;
+    beatCount += a.beats.length;
+    beatSpan += a.duration;
   }
-  const laneEnd = Math.max(totalDur, cursor, state.timeline ? frameSecs(state.timeline.total_frames) : 0);
-  audioLane.style.minWidth = `${Math.max(laneEnd * PX_PER_SEC, 200)}px`;
+  zoom.end = Math.max(totalDur, cursor, state.timeline ? frameSecs(state.timeline.total_frames) : 0);
+  zoom.beatGap = beatCount ? beatSpan / beatCount : Infinity;
+  const laneWidth = `max(200px, ${atPps(zoom.end)})`;
+  audioLane.style.minWidth = laneWidth;
 
   // video lane: generated slots
   const videoLane = $("videoLane");
+  videoLane.style.minWidth = laneWidth;
   if (!state.timeline || !state.timeline.video.length) {
     videoLane.innerHTML = `<p class="lane-empty">Your beat-synced slots land here once you generate.</p>`;
-    videoLane.style.minWidth = audioLane.style.minWidth;
-    return;
+  } else {
+    videoLane.innerHTML = "";
+    for (const slot of state.timeline.video) {
+      const el = document.createElement("div");
+      el.className = "slot";
+      el.style.left = atPps(frameSecs(slot.start));
+      el.style.width = `max(1px, calc(${atPps(frameSecs(slot.end - slot.start))} - 2px))`;
+      el.innerHTML = `<span class="slot-name">${esc(baseName(slot.path))}</span>`;
+      el.title = `${baseName(slot.path)} · in ${slot.in_frame}f · ${slot.end - slot.start}f`;
+      videoLane.appendChild(el);
+    }
   }
-  videoLane.innerHTML = "";
-  for (const slot of state.timeline.video) {
-    const el = document.createElement("div");
-    el.className = "slot";
-    const startSec = frameSecs(slot.start);
-    const lenSec = frameSecs(slot.end - slot.start);
-    el.style.left = `${startSec * PX_PER_SEC}px`;
-    el.style.width = `${Math.max(lenSec * PX_PER_SEC - 2, 4)}px`;
-    el.innerHTML = `<span class="slot-name">${baseName(slot.path)}</span>`;
-    el.title = `${baseName(slot.path)} · in ${slot.in_frame}f · ${slot.end - slot.start}f`;
-    videoLane.appendChild(el);
-  }
-  videoLane.style.minWidth = audioLane.style.minWidth;
+  applyZoom();
 }
+
+// ------------------------------------------------------------------ zoom
+// zoom.pps is pixels per second. In fit mode it tracks the window so the whole
+// timeline is in view; zooming in leaves fit mode, and adding or removing media
+// or generating goes back to it.
+const ZOOM_STEP = 2;
+const MAX_PPS = 400; // ~13 px per frame at 30 fps
+const DEFAULT_PPS = 26; // an empty timeline
+const zoom = { fit: true, pps: DEFAULT_PPS, end: 0, beatGap: Infinity };
+let pinchFrom = null; // pps when a Safari/WKWebView pinch began
+
+// Width a lane shows without scrolling.
+function visibleLaneWidth() {
+  const tl = $("timeline");
+  const cs = getComputedStyle(tl);
+  const track = $("audioTrack");
+  const label = track.querySelector(".track-label");
+  const gap = parseFloat(getComputedStyle(track).columnGap) || 0;
+  const w = tl.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - label.offsetWidth - gap - 2; // 2 = lane borders
+  return Math.max(w, 100);
+}
+
+const fitPps = () => (zoom.end > 0 ? (visibleLaneWidth() - 1) / zoom.end : DEFAULT_PPS);
+
+function applyZoom() {
+  const fit = fitPps();
+  if (zoom.fit || zoom.pps < fit) {
+    zoom.fit = true;
+    zoom.pps = fit;
+  }
+  const tl = $("timeline");
+  tl.style.setProperty("--pps", zoom.pps);
+  if (zoom.fit) tl.scrollLeft = 0;
+  // Ticks closer than a few px just paint the block solid; skip them.
+  tl.classList.toggle("dense-beats", zoom.pps * zoom.beatGap < 3);
+
+  placeEmptyNote();
+
+  const empty = zoom.end <= 0;
+  $("zoomOut").disabled = empty || zoom.fit;
+  $("zoomFit").disabled = empty || zoom.fit;
+  $("zoomIn").disabled = empty || zoom.pps >= MAX_PPS;
+  $("zoomReadout").textContent = empty
+    ? ""
+    : zoom.fit
+      ? fmtTime(zoom.end)
+      : `${fmtTime(Math.min(zoom.end, visibleLaneWidth() / zoom.pps))} of ${fmtTime(zoom.end)} in view`;
+}
+
+// Zoom to `pps`, keeping the moment under clientX (default: the middle of the
+// view) where it is.
+function setZoom(pps, clientX) {
+  if (zoom.end <= 0) return;
+  const tl = $("timeline");
+  const lane = $("audioLane");
+  const view = tl.getBoundingClientRect();
+  const x = clientX ?? view.left + tl.clientWidth / 2;
+  const secs = Math.max(0, (x - lane.getBoundingClientRect().left) / zoom.pps);
+
+  const fit = fitPps();
+  zoom.pps = Math.min(MAX_PPS, Math.max(fit, pps));
+  zoom.fit = zoom.pps <= fit * 1.001;
+  applyZoom();
+  if (!zoom.fit) tl.scrollLeft += lane.getBoundingClientRect().left + secs * zoom.pps - x;
+}
+
+// The empty video lane's note stays over the visible part of a zoomed lane.
+function placeEmptyNote() {
+  const note = document.querySelector("#videoLane .lane-empty");
+  if (!note) return;
+  note.style.right = "auto";
+  note.style.width = `${visibleLaneWidth()}px`;
+  note.style.transform = `translateX(${$("timeline").scrollLeft}px)`;
+}
+$("timeline").addEventListener("scroll", placeEmptyNote, { passive: true });
+
+function fitTimeline() {
+  zoom.fit = true;
+  applyZoom();
+}
+
+$("zoomIn").addEventListener("click", () => setZoom(zoom.pps * ZOOM_STEP));
+$("zoomOut").addEventListener("click", () => setZoom(zoom.pps / ZOOM_STEP));
+$("zoomFit").addEventListener("click", fitTimeline);
+
+// ⌘/Ctrl + scroll (and trackpad pinch in Chromium, which arrives as ctrl+wheel)
+// zooms at the pointer. A plain vertical scroll pans sideways, since the two
+// tracks never need vertical room.
+$("timeline").addEventListener(
+  "wheel",
+  (e) => {
+    const tl = e.currentTarget;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      if (pinchFrom === null) setZoom(zoom.pps * Math.exp(-e.deltaY * 0.01), e.clientX);
+      return;
+    }
+    const vertical = Math.abs(e.deltaY) > Math.abs(e.deltaX);
+    if (vertical && tl.scrollHeight <= tl.clientHeight && tl.scrollWidth > tl.clientWidth) {
+      e.preventDefault();
+      tl.scrollLeft += e.deltaY;
+    }
+  },
+  { passive: false }
+);
+
+// Trackpad pinch in WKWebView (the macOS app) arrives as gesture events.
+$("timeline").addEventListener("gesturestart", (e) => {
+  e.preventDefault();
+  pinchFrom = zoom.pps;
+});
+$("timeline").addEventListener("gesturechange", (e) => {
+  e.preventDefault();
+  if (pinchFrom !== null) setZoom(pinchFrom * e.scale, e.clientX);
+});
+$("timeline").addEventListener("gestureend", (e) => {
+  e.preventDefault();
+  pinchFrom = null;
+});
+
+// Keep fit mode fitted (and a zoomed view no wider than fit) as the window resizes.
+new ResizeObserver(() => applyZoom()).observe($("timeline"));
 
 // Timeline frames to seconds at the real rate (NTSC runs 1000/1001 slow), so
 // slots line up with beat ticks, which are in seconds.

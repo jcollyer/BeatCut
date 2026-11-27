@@ -114,6 +114,15 @@
           <button class="clear-all" id="clearAll" title="Remove all songs, clips and the cut" disabled>Clear all</button>
         </div>
 
+        <div class="timeline-bar">
+          <span class="zoom-readout" id="zoomReadout"></span>
+          <div class="zoom" role="group" aria-label="Timeline zoom">
+            <button class="ghost" id="zoomOut" type="button" title="Zoom out (pinch or ⌘-scroll on the timeline)" aria-label="Zoom out">−</button>
+            <button class="ghost" id="zoomFit" type="button" title="Show the whole timeline">Fit</button>
+            <button class="ghost" id="zoomIn" type="button" title="Zoom in (pinch or ⌘-scroll on the timeline)" aria-label="Zoom in">+</button>
+          </div>
+        </div>
+
         <div class="timeline" id="timeline">
           <div class="track" id="audioTrack">
             <span class="track-label">A1</span>
