@@ -103,7 +103,8 @@ The two files to protect the behaviour of: **`timeline.rs`** (placement) and
 
 - **Timeline** runs left to right in seconds, snapped to whole frames on output.
 - **Song**: an audio file with beats (seconds, relative to the song's own start)
-  and a duration. Songs play in program order; song 0 starts at t = 0.
+  and a duration. Songs play in program order (shuffled first when
+  `shuffleSongs` is on, §5.2 step 1); song 0 starts at t = 0.
 - **Clip**: a video file with a known duration. Each clip is used **at most
   once**.
 - **Natural end** of a clip placed at time `t` = `t + effective_length`, where
@@ -112,6 +113,8 @@ The two files to protect the behaviour of: **`timeline.rs`** (placement) and
 ### 5.2 Algorithm
 
 1. **Shuffle** clip order with a seeded RNG. A "re-roll" is simply a new seed.
+   If `shuffleSongs` is on, then shuffle song order with the same RNG, after
+   the clips, so a seed gives the same clip order either way.
 2. Enter song 0 at `song_start = 0`. Record its audio item. Set `t = 0`.
 3. For each clip in shuffled order, while songs remain:
    a. **Contiguous advance:** if `t >= current_song_end`, advance to the next
@@ -244,6 +247,7 @@ GenerateSettings {   // camelCase over IPC
   seed: u64 | null,           // #[serde(default)]
   maxClipSecs: f64 | null,    // #[serde(default)]; null = no cap
   cutMode: "lastBeat" | "strongHits",   // #[serde(default)] = lastBeat (§5.2 step 3c)
+  shuffleSongs: bool,         // #[serde(default)] = false; true shuffles song order (§5.2 step 1)
 }
 ```
 

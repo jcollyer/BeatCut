@@ -299,7 +299,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   border-bottom: 1px solid var(--hairline);
 }
 /* A long status wraps; the buttons beside it stay on one line. */
-.stage-actions button { white-space: nowrap; }
+.stage-actions button,
+.stage-actions .checkbox { white-space: nowrap; }
 .hint { color: var(--muted); font-size: 12px; margin-left: auto; }
 .hint.error { color: var(--danger); }
 

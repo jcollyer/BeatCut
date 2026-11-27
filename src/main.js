@@ -536,6 +536,7 @@ function readSettings(media) {
     seed: seedVal ? Number(seedVal) : null,
     maxClipSecs: capOn ? Math.max(1, parseFloat($("maxClip").value) || 12) : null,
     cutMode: $("cutMode").value, // "strongHits" | "lastBeat"
+    shuffleSongs: $("shuffleSongs").checked, // off = the bin's drag order
   };
 }
 
@@ -657,12 +658,15 @@ function renderTimeline() {
   const PX_PER_SEC = 26; // zoom; make this a control later
   const totalDur = state.audio.reduce((sum, a) => sum + (a.duration || 0), 0);
 
-  // audio lane: one block per file, beat ticks overlaid
+  // audio lane: one block per file, beat ticks overlaid. After a cut, in the
+  // order and at the positions the songs play (they may have been shuffled);
+  // before one, back to back in bin order.
   const audioLane = $("audioLane");
   audioLane.innerHTML = "";
   let cursor = 0;
-  for (const a of state.audio) {
+  for (const { song: a, start } of laneSongs()) {
     if (!a.duration) continue;
+    if (start !== undefined) cursor = start;
     const block = document.createElement("div");
     block.className = "audio-block";
     block.style.left = `${cursor * PX_PER_SEC}px`;
@@ -677,7 +681,8 @@ function renderTimeline() {
     audioLane.appendChild(block);
     cursor += a.duration;
   }
-  audioLane.style.minWidth = `${Math.max(totalDur * PX_PER_SEC, 200)}px`;
+  const laneEnd = Math.max(totalDur, cursor, state.timeline ? frameSecs(state.timeline.total_frames) : 0);
+  audioLane.style.minWidth = `${Math.max(laneEnd * PX_PER_SEC, 200)}px`;
 
   // video lane: generated slots
   const videoLane = $("videoLane");
@@ -686,13 +691,12 @@ function renderTimeline() {
     videoLane.style.minWidth = audioLane.style.minWidth;
     return;
   }
-  const fps = state.timeline.fps;
   videoLane.innerHTML = "";
   for (const slot of state.timeline.video) {
     const el = document.createElement("div");
     el.className = "slot";
-    const startSec = slot.start / fps;
-    const lenSec = (slot.end - slot.start) / fps;
+    const startSec = frameSecs(slot.start);
+    const lenSec = frameSecs(slot.end - slot.start);
     el.style.left = `${startSec * PX_PER_SEC}px`;
     el.style.width = `${Math.max(lenSec * PX_PER_SEC - 2, 4)}px`;
     el.innerHTML = `<span class="slot-name">${baseName(slot.path)}</span>`;
@@ -700,6 +704,28 @@ function renderTimeline() {
     videoLane.appendChild(el);
   }
   videoLane.style.minWidth = audioLane.style.minWidth;
+}
+
+// Timeline frames to seconds at the real rate (NTSC runs 1000/1001 slow), so
+// slots line up with beat ticks, which are in seconds.
+function frameSecs(frames) {
+  const { fps, ntsc } = state.timeline;
+  return frames / (ntsc ? (fps * 1000) / 1001 : fps);
+}
+
+// Songs for the audio lane. With a cut, follow timeline.audio (matched back to
+// the bin by path, in turn, since a file can be added twice) and carry each
+// song's start; otherwise the bin order with no start.
+function laneSongs() {
+  if (!state.timeline) return state.audio.map((song) => ({ song }));
+  const byPath = new Map();
+  for (const song of state.audio) {
+    if (!byPath.has(song.path)) byPath.set(song.path, []);
+    byPath.get(song.path).push(song);
+  }
+  return state.timeline.audio
+    .map((item) => ({ song: byPath.get(item.path)?.shift(), start: frameSecs(item.start) }))
+    .filter((x) => x.song);
 }
 
 // initial paint

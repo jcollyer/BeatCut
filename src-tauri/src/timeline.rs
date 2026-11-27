@@ -2,7 +2,9 @@
 //!
 //! Model (agreed spec):
 //! * Video track is the master and is ALWAYS contiguous — never a gap.
-//! * Songs play in order; song 0 starts at t=0.
+//! * Songs play in order; song 0 starts at t=0. With `shuffle_songs` the
+//!   order is shuffled first, by the same seeded RNG right after the clips, so
+//!   a seed gives the same clip order either way.
 //! * Clips are shuffled (seeded) and used ONCE, laid left-to-right from t=0.
 //! * A clip keeps its full length but its END is trimmed back to a beat AT OR
 //!   BEFORE its natural end, picked by the cut mode:
@@ -83,6 +85,9 @@ pub struct GenerateSettings {
     /// Where cuts inside a song land. Defaults to the last beat.
     #[serde(default)]
     pub cut_mode: CutMode,
+    /// Shuffle song order too (seeded, after the clips). false = program order.
+    #[serde(default)]
+    pub shuffle_songs: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +205,14 @@ pub fn build_timeline(
     let mut order: Vec<usize> = (0..clips.len()).collect();
     order.shuffle(&mut rng);
 
+    // Songs shuffle after the clips so turning this on never changes the clip
+    // order a seed gives.
+    let mut song_order: Vec<usize> = (0..songs.len()).collect();
+    if settings.shuffle_songs {
+        song_order.shuffle(&mut rng);
+    }
+    let songs: Vec<&SongInput> = song_order.iter().map(|&i| &songs[i]).collect();
+
     // Defensive: sort each song's beats once, carrying strength along. Strength
     // that isn't one value per beat is dropped (that song cuts on the last beat).
     let sorted: Vec<(Vec<f64>, Option<Vec<f64>>)> = songs
@@ -235,7 +248,7 @@ pub fn build_timeline(
             out_frame: to_frame(s.duration, fps, ntsc),
         });
     };
-    push_audio(&mut audio_items, &songs[0], song_start);
+    push_audio(&mut audio_items, songs[0], song_start);
 
     let mut t = 0.0_f64; // where the next clip starts (= end of previous clip)
     let mut clip_pos = 0usize;
@@ -249,7 +262,7 @@ pub fn build_timeline(
             song_idx += 1;
             song_start = t; // contiguous (t == previous song_end)
             song_end = song_start + songs[song_idx].duration;
-            push_audio(&mut audio_items, &songs[song_idx], song_start);
+            push_audio(&mut audio_items, songs[song_idx], song_start);
         }
 
         let clip = &clips[order[clip_pos]];
@@ -298,7 +311,7 @@ pub fn build_timeline(
             song_idx += 1;
             song_start = clip_end; // push — this is the silent gap
             song_end = song_start + songs[song_idx].duration;
-            push_audio(&mut audio_items, &songs[song_idx], song_start);
+            push_audio(&mut audio_items, songs[song_idx], song_start);
         }
     }
 
@@ -321,4 +334,85 @@ pub fn build_timeline(
         video,
         unused_clips,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn songs(n: usize) -> Vec<SongInput> {
+        (0..n)
+            .map(|i| SongInput {
+                path: format!("song{i}.wav"),
+                beats: (1..=20).map(|b| b as f64 * 0.5).collect(),
+                duration: 10.0 + i as f64, // distinct lengths
+                strength: vec![],
+            })
+            .collect()
+    }
+
+    fn clips(n: usize) -> Vec<ClipInput> {
+        (0..n)
+            .map(|i| ClipInput { path: format!("clip{i}.mov"), duration: 2.3 })
+            .collect()
+    }
+
+    fn settings(seed: u64, shuffle_songs: bool) -> GenerateSettings {
+        GenerateSettings {
+            fps: 30,
+            ntsc: false,
+            width: 1920,
+            height: 1080,
+            seed: Some(seed),
+            max_clip_secs: None,
+            cut_mode: CutMode::LastBeat,
+            shuffle_songs,
+        }
+    }
+
+    fn audio_paths(t: &Timeline) -> Vec<String> {
+        t.audio.iter().map(|a| a.path.clone()).collect()
+    }
+
+    fn clip_paths(t: &Timeline) -> Vec<String> {
+        t.video.iter().map(|v| v.path.clone()).collect()
+    }
+
+    #[test]
+    fn songs_keep_program_order_when_not_shuffled() {
+        let (s, c) = (songs(5), clips(60));
+        for seed in 0..20 {
+            let t = build_timeline(&s, &c, &settings(seed, false)).unwrap();
+            let want: Vec<String> = s.iter().map(|x| x.path.clone()).collect();
+            assert_eq!(audio_paths(&t), want);
+        }
+    }
+
+    #[test]
+    fn song_shuffle_is_seeded_and_keeps_the_clip_order() {
+        let (s, c) = (songs(5), clips(60));
+        let mut reordered = 0;
+        for seed in 0..20 {
+            let plain = build_timeline(&s, &c, &settings(seed, false)).unwrap();
+            let mixed = build_timeline(&s, &c, &settings(seed, true)).unwrap();
+            let again = build_timeline(&s, &c, &settings(seed, true)).unwrap();
+            assert_eq!(audio_paths(&mixed), audio_paths(&again), "seed {seed} not reproducible");
+
+            // Every song still plays exactly once.
+            let mut sorted = audio_paths(&mixed);
+            sorted.sort();
+            assert_eq!(sorted, audio_paths(&plain));
+
+            // Same clip sequence as without the song shuffle (cut points differ
+            // because the beats under them changed).
+            let (p, m) = (clip_paths(&plain), clip_paths(&mixed));
+            let n = p.len().min(m.len());
+            assert_eq!(p[..n], m[..n], "seed {seed} changed the clip order");
+
+            if audio_paths(&mixed) != audio_paths(&plain) {
+                reordered += 1;
+            }
+        }
+        assert!(reordered > 10, "song shuffle barely changed anything ({reordered}/20)");
+    }
 }
