@@ -3,6 +3,7 @@
 
 mod beats;
 mod fcp7xml;
+mod media_scan;
 mod timeline;
 
 use beats::{BeatResult, MediaInfo};
@@ -45,6 +46,12 @@ fn probe_media(path: String) -> Result<MediaInfo, String> {
     beats::probe_media(&path)
 }
 
+/// Media files with these extensions anywhere inside `folders` (Add folder).
+#[tauri::command(async)]
+fn list_media_files(folders: Vec<String>, extensions: Vec<String>) -> Result<media_scan::MediaScan, String> {
+    media_scan::list_media_files(&folders, &extensions)
+}
+
 #[tauri::command]
 fn generate_timeline(
     songs: Vec<SongInput>,
@@ -66,6 +73,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             detect_beats_cmd,
             probe_media,
+            list_media_files,
             generate_timeline,
             export_xml
         ])

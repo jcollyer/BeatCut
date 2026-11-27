@@ -37,14 +37,54 @@ function setStatus(msg, isError = false) {
   el.classList.toggle("error", isError);
 }
 
+// ------------------------------------------------------------------ add folders
+// Extensions a folder scan picks up. Music leaves out video containers (the
+// file picker still allows a song in an .mp4/.mov) so a mixed folder doesn't
+// pour its footage into the audio bin.
+const AUDIO_EXTS = ["wav", "mp3", "aiff", "aif", "flac", "m4a"];
+const VIDEO_EXTS = ["mp4", "mov", "mkv", "m4v", "avi", "mxf"];
+
+// Pick folders and list the eligible files inside them, recursively. Returns
+// null when nothing was picked or nothing was found (the status says which).
+async function pickFolderFiles(extensions, what) {
+  const picked = await open({ directory: true, multiple: true });
+  if (!picked) return null;
+  const folders = Array.isArray(picked) ? picked : [picked];
+  setStatus(`Looking for ${what} in ${plural(folders.length, "folder")}…`);
+  try {
+    const { files, truncated } = await invoke("list_media_files", { folders, extensions });
+    if (!files.length) {
+      setStatus(`No ${what} in ${folders.map(baseName).join(", ")} (looked for .${extensions.join(", .")}).`, true);
+      return null;
+    }
+    setStatus(
+      truncated
+        ? `Added the first ${files.length} ${what}; the folder has more. Pick a smaller folder for the rest.`
+        : `Added ${plural(files.length, what.replace(/s$/, ""))} from ${plural(folders.length, "folder")}.`,
+      truncated
+    );
+    return files;
+  } catch (e) {
+    setStatus(String(e), true);
+    return null;
+  }
+}
+
 // ------------------------------------------------------------------ audio
 $("addAudio").addEventListener("click", async () => {
   const picked = await open({
     multiple: true,
-    filters: [{ name: "Audio", extensions: ["wav", "mp3", "aiff", "aif", "flac", "m4a", "mp4", "mov"] }],
+    filters: [{ name: "Audio", extensions: [...AUDIO_EXTS, "mp4", "mov"] }],
   });
-  if (!picked) return;
-  const paths = Array.isArray(picked) ? picked : [picked];
+  if (picked) addAudioPaths(Array.isArray(picked) ? picked : [picked]);
+});
+
+$("addAudioFolder").addEventListener("click", async () => {
+  const files = await pickFolderFiles(AUDIO_EXTS, "songs");
+  if (files) addAudioPaths(files);
+});
+
+async function addAudioPaths(paths) {
   zoom.fit = true; // show everything as the new songs land
 
   // List the whole batch up front, grayed out, then detect one song at a time.
@@ -78,7 +118,7 @@ $("addAudio").addEventListener("click", async () => {
       updateTempoReadout();
     }
   }
-});
+}
 
 function updateTempoReadout() {
   const withTempo = state.audio.find((a) => a.tempo);
@@ -343,20 +383,46 @@ $("audioList").addEventListener("keydown", (e) => {
 $("addClips").addEventListener("click", async () => {
   const picked = await open({
     multiple: true,
-    filters: [{ name: "Video", extensions: ["mp4", "mov", "mkv", "m4v", "avi", "mxf"] }],
+    filters: [{ name: "Video", extensions: VIDEO_EXTS }],
   });
-  if (!picked) return;
-  const paths = Array.isArray(picked) ? picked : [picked];
-  fitTimeline();
+  if (picked) addClipPaths(Array.isArray(picked) ? picked : [picked]);
+});
 
+$("addClipsFolder").addEventListener("click", async () => {
+  const files = await pickFolderFiles(VIDEO_EXTS, "clips");
+  if (files) addClipPaths(files);
+});
+
+function addClipPaths(paths) {
+  fitTimeline();
   for (const path of paths) {
     const entry = { path, name: baseName(path), duration: null, probing: true };
     state.clips.push(entry);
-    renderClipList();
-    // ffprobe gives the duration (required to place a clip) plus the frame rate
-    // and size that "Auto" reads from the first clip. A clip removed before
-    // ffprobe answers gets no status message.
-    invoke("probe_media", { path })
+    queueProbe(entry);
+  }
+  renderClipList();
+}
+
+// ffprobe gives the duration (required to place a clip) plus the frame rate
+// and size that "Auto" reads from the first clip. A few run at once, so a
+// folder of hundreds of clips doesn't start hundreds of ffprobes. A clip
+// removed before its turn is never probed; one removed mid-probe gets no
+// status message.
+const PROBE_LIMIT = 4;
+const probeWaiting = [];
+let probesRunning = 0;
+
+function queueProbe(entry) {
+  probeWaiting.push(entry);
+  pumpProbes();
+}
+
+function pumpProbes() {
+  while (probesRunning < PROBE_LIMIT && probeWaiting.length) {
+    const entry = probeWaiting.shift();
+    if (!state.clips.includes(entry)) continue;
+    probesRunning++;
+    invoke("probe_media", { path: entry.path })
       .then((info) => {
         Object.assign(entry, info);
         if (!info.width && state.clips.includes(entry)) setStatus(`${entry.name} has no video. Songs go in Add music.`, true);
@@ -367,11 +433,13 @@ $("addClips").addEventListener("click", async () => {
       })
       .finally(() => {
         entry.probing = false;
+        probesRunning--;
         renderClipList();
         updateAutoLabels();
+        pumpProbes();
       });
   }
-});
+}
 
 function renderClipList() {
   updateClearButtons();
