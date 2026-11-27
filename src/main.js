@@ -718,7 +718,8 @@ $("export").addEventListener("click", async () => {
     await invoke("export_xml", {
       timeline: state.timeline,
       outPath,
-      sequenceName: "BeatCut rough cut",
+      // Premiere shows this as the sequence name, so match the file name.
+      sequenceName: baseName(outPath).replace(/\.xml$/i, "") || "BeatCut rough cut",
     });
     setStatus(`Exported → ${baseName(outPath)}. Import it in Premiere with File ▸ Import.`);
   } catch (e) {
